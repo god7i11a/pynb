@@ -30,6 +30,15 @@ dsL = []
 T2 = DataFrame([])
 SST = T2
 
+markerL = ['o', 'v', '^', '<', '>', '8', 's', 'p', '*', 'h', 'H', 'D', 'd', 'P', 'X', '+', 'x',
+           '1', '2', '3', '4', 4, 5, 6, 7, 8, 9, 10, 11]
+
+
+year_scatter_L = [1976, 1977, 1978, 1979, 1980, 1981, 1982, 1983, 1996, 1997, 1998,
+                  1999, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2022, 2023, 2024, 2025, 2026]
+markerD = {x: y for x, y in zip(year_scatter_L, markerL)}
+# print(f"{len(markerL)=}\n{len(year_scatter_L)=}\n{markerD}")
+
 datasetsD = {'T2': {'URL': 'https://climatereanalyzer.org/clim/t2_daily/json',
                     'end_offset': -4,
                     'mean_base': -2,
@@ -43,10 +52,9 @@ datasetsD = {'T2': {'URL': 'https://climatereanalyzer.org/clim/t2_daily/json',
                     'pos_jump': {'loc': 'upper left', 'ncols': 4,
                                  'sigma_caption_voffset': .15,
                                  'caption_height': 11.15, 'ylim': [11, 18]},
-                    'jump_years': {1976: 'D', 1977: 'x', 1978: 's', 1979: '^', 1980: 'D', 1981: 'x', 1982: 's',
-                                   1983: 's', 2022: '*', 2023: 'D', 2024: 'p', 2025: 'v'},
+                    'jump_yearsL': [1976,  1977,  1978, 1979, 1980, 1981, 1982, 1983, 2022, 2023, 2024, 2025],
                     'jump_title': 'T2 jumps of 1976-1983 and 2022-2025',
-                    'hl_years': {2022: 's', 2023: 'x', 2024: 'D', 2025: 'v', 2026: '^'},
+                    'hl_yearsL': [2022, 2023, 2024, 2025, 2026],
                     'fig_start_num': 0
                     },
              'SST': {'URL': 'https://climatereanalyzer.org/clim/sst_daily/json_2clim',
@@ -62,11 +70,9 @@ datasetsD = {'T2': {'URL': 'https://climatereanalyzer.org/clim/t2_daily/json',
                      'pos_jump': {'loc': 'upper right', 'ncols': 3,
                                   'sigma_caption_voffset': .05,
                                   'caption_height': 19.54, 'ylim': [19.5, 21.5]},
-                     'jump_years': {1996: 'D', 1997: 'x', 1998: 's', 1999: '^',
-                                    2022: '*', 2023: 'p', 2024: 'v', 2025: '<'},
+                     'jump_yearsL': [1996, 1997, 1998, 1999, 2022, 2023, 2024, 2025],
                      'jump_title': 'SST jumps of 1996-1999 and 2022-2025',
-                     'hl_years': {2009: 'o', 2010: 's', 2011: '^', 2012: 'v', 2013: '*', 2014: 'D', 2015: '<', 2016: '>',
-                                  2023: 'x', 2024: 'D', 2025: 'v', 2026: 'P'},
+                     'hl_yearsL': [2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2023, 2024, 2025, 2026],
                      'fig_start_num': 8
                      },
              'SST_old': {'URL': 'https://climatereanalyzer.org/clim/sst_daily/json',
@@ -245,16 +251,16 @@ def construct_colormap():
     if opts.colorchart:
         _display_color_chart(cmaps, cmap_types)
 
-    w = widgets.Dropdown(
+    cmap = widgets.Dropdown(
         options=cmap_names,
         value='jet',
         description='ColorMap Choice:',
     )
 
-    return w
+    return cmap
 
 
-def display_main_plot(ds, w):
+def display_main_plot(ds, cmap):
     global CID
     SHOWSIG = not opts.nosigma
     ACCENTS = not opts.noaccents
@@ -269,7 +275,7 @@ def display_main_plot(ds, w):
         ax.text(x, y, event.artist.get_label())
         plt.gcf().canvas.draw_idle()
 
-    cmapStr = w.value
+    cmapStr = cmap.value
 
     cdf = ds.data
 
@@ -297,13 +303,12 @@ def display_main_plot(ds, w):
     for i, _year in enumerate(ds.yearL):
         if PICK:
             labels = _year
-
         ax.plot(cdf.index, cdf.loc[:, f'{_year}'], c=cmap(i), lw=1, label=labels, picker=PICK, pickradius=5)
         if ACCENTS:
-            if _year in ds.hl_years.keys():
+            if _year in ds.hl_yearsL:
                 day_num = cdf.index.to_list()[0::_skip]
                 data = cdf[f'{_year}'].iloc[0::_skip]
-                ax.plot(day_num, data, ds.hl_years[_year], c=cmap(i), ms=ms, label=f'{_year}')
+                ax.plot(day_num, data, marker=markerD[_year], linestyle='None', c=cmap(i), ms=ms, label=f'{_year}')
 
     norm = colors.Normalize(vmin=int(ds.first_year), vmax=ds.yearL[-1])
     ds.sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
@@ -338,7 +343,7 @@ def display_main_plot(ds, w):
 
 
 # # SST/T2 jumps
-def display_jumps(ds, w):
+def display_jumps(ds, cmap):
     SHOWSIG = not opts.nosigma
 
     cdf = ds.data
@@ -360,17 +365,17 @@ def display_jumps(ds, w):
             label=f'{ds.mean_baseL[0]}-{ds.mean_baseL[1]}'r' mean +$5\sigma_{final}$')
 
     num_colors = len(ds.yearL)
-    cmap = plt.get_cmap(w.value, num_colors)
+    cmap = plt.get_cmap(cmap.value, num_colors)
 
     _skip = 10
     ms = 5
 
     for i, _year in enumerate(ds.yearL):
-        if _year in ds.jump_years.keys():
+        if _year in ds.jump_yearsL:
             ax.plot(cdf.index, cdf.loc[:, f'{_year}'], c=cmap(i), lw=1)
             day_num = cdf.index.to_list()[0::_skip]
             data = cdf[f'{_year}'].iloc[0::_skip]
-            ax.plot(day_num, data, ds.jump_years[_year], c=cmap(i), ms=ms, label=f'{_year}')
+            ax.plot(day_num, data, marker=markerD[_year], linestyle='None', c=cmap(i), ms=ms, label=f'{_year}')
 
     posD = ds.pos_jump
     ax.set_ylabel(r'$T\ \  (^{\circ} C)$', fontsize='xx-large')
@@ -421,51 +426,8 @@ class LegendHandler:
             for i, textStr in enumerate(self.textL):
                 self.ax.text(bbox.x0, bbox.y0-(i+1)*voff, textStr, fontsize='medium')
 
-
-def add_rolling_data(ds, ax, ctr, clip=True):
-    onedf = ds.onedf
-    ymin = 10000
-    ymax = -10000
-    for num_year_roll, _color in zip((1, 2, 3, 4), ('k', 'g', 'r', 'b')):
-        window_length = num_year_roll*365
-        min_periods = window_length-num_year_roll
-        lab = f'rolling {num_year_roll}-year average'
-        t = array(onedf.index.to_list())/365.+int(ds.first_year)
-        temp = onedf[0].rolling(window=window_length, center=ctr, min_periods=min_periods).mean()
-        if clip:
-            ymin = min(ymin, temp.min())
-            ymax = max(ymax, temp.max())
-            ax.set_ylim(ymin, ymax)
-        ax.plot(t, temp, color=_color, ms=1, label=lab)
-
-
-def display_as_one_curve(ds, w, rolling_only=False):
-    if not rolling_only:
-        _, ax_all_T = plt.subplots(1, 1, figsize=(16, 14), clear=True, num=4)
-    else:
-        _, ax_all_T = plt.subplots(1, 1, figsize=(16, 14), clear=True, num=5)
-
-    onedf = ds.onedf
-    t = array(onedf.index.to_list())/365.+int(ds.first_year)
-    if not rolling_only:
-        label = f'daily {ds.name} data'
-        temp = onedf[0]
-        ax_all_T.scatter(t, temp, s=1, c=t, cmap=w.value, vmin=ds.tmin, vmax=ds.tmax, lw=1, label=label)
-
-    center_window = False
-    add_rolling_data(ds, ax_all_T, center_window, clip=False)
-
-    title = f'{ds.name} centered' if center_window else f'{ds.name} right_aligned'
-    title = title + ' rolling window'
-    plt.title(title)
-    ax_all_T.set_ylabel(r'$T\ \  (^{\circ} C)$', fontsize='xx-large')
-    ax_all_T.legend(numpoints=5, scatterpoints=10)
-
-    fN = f'{ds.name}-one-curve-rolling-only.png' if rolling_only else f'{ds.name}-one-curve.png'
-    plt.savefig(fN)
-
-
 # # Just checking my stuff against Climate Reanalyzer graph
+
 
 def display_shifting_averages(ds):
     markerL = ('g>', 'k<', 'c^')
@@ -509,7 +471,55 @@ def display_shifting_averages(ds):
     plt.savefig(f'{ds.name}-change-in-averages')
 
 
-def combined_plots(w):
+def add_rolling_data(ds, ax, ctr, clip=True):
+    onedf = ds.onedf
+    ymin = 10000
+    ymax = -10000
+    for num_year_roll, _color in zip((1, 2, 3, 4), ('k', 'g', 'r', 'b')):
+        window_length = num_year_roll*365
+        min_periods = window_length-num_year_roll
+        lab = f'rolling {num_year_roll}-year average'
+        t = array(onedf.index.to_list())/365.+int(ds.first_year)
+        temp = onedf[0].rolling(window=window_length, center=ctr, min_periods=min_periods).mean()
+        if clip:
+            ymin = min(ymin, temp.min())
+            ymax = max(ymax, temp.max())
+            ax.set_ylim(ymin, ymax)
+        ax.plot(t, temp, color=_color, ms=1, label=lab)
+
+
+def display_as_one_curve(ds, cmap, rolling_only=False):
+    _MASK = False
+    if not rolling_only:
+        _, ax_all_T = plt.subplots(1, 1, figsize=(16, 14), clear=True, num=4)
+    else:
+        _, ax_all_T = plt.subplots(1, 1, figsize=(16, 14), clear=True, num=5)
+
+    onedf = ds.onedf
+    t = array(onedf.index.to_list())/365.+int(ds.first_year)
+    if not rolling_only:
+        label = f'daily {ds.name} data'
+        temp = onedf[0]
+        if _MASK:
+            mask = ~isnan(temp)
+            ax_all_T.scatter(t[mask], temp[mask], s=1, c=t[mask], cmap=cmap.value, vmin=ds.tmin, vmax=ds.tmax, lw=1, label=label)
+        else:
+            ax_all_T.scatter(t, temp, s=1, c=t, cmap=cmap.value, vmin=ds.tmin, vmax=ds.tmax, lw=1, label=label)
+
+    center_window = False
+    add_rolling_data(ds, ax_all_T, center_window, clip=False)
+
+    title = f'{ds.name} centered' if center_window else f'{ds.name} right_aligned'
+    title = title + ' rolling window'
+    plt.title(title)
+    ax_all_T.set_ylabel(r'$T\ \  (^{\circ} C)$', fontsize='xx-large')
+    ax_all_T.legend(numpoints=5, scatterpoints=10)
+
+    fN = f'{ds.name}-one-curve-rolling-only.png' if rolling_only else f'{ds.name}-one-curve.png'
+    plt.savefig(fN)
+
+
+def combined_plots(cmap):
     # rolling data
     fig, (ax1, ax2) = plt.subplots(2, 1, layout='constrained', sharex=True, figsize=(12.8, 6.4))
 
@@ -518,16 +528,13 @@ def combined_plots(w):
 
     center_window = False
 
-    print(SST.onedf[0].isna().sum())
-    print(T2.onedf[0].isna().sum())
-
     for ds, ax in zip(dsL, (ax1, ax2)):
         onedf = ds.onedf
         t = array(onedf.index.to_list())/365.+int(ds.first_year)
         label = f'daily {ds.name} data'
         temp = onedf[0]
         mask = ~isnan(temp)
-        sc = ax.scatter(t[mask], temp[mask], s=.25, marker='o', c=t[mask], cmap=w.value,
+        sc = ax.scatter(t[mask], temp[mask], s=.25, marker='o', c=t[mask], cmap=cmap.value,
                         vmin=tmin, vmax=tmax, lw=1, label=label, ec=None)
 
         ax.set_ylabel(r'$T\ \  (^{\circ} C)$', fontsize='xx-large')
@@ -546,18 +553,18 @@ def combined_plots(w):
 
 
 def make_all_plots(comb_only=True):
-    w = construct_colormap()
+    cmap = construct_colormap()
 
-    combined_plots(w)
+    combined_plots(cmap)
     if comb_only:
         return
 
     for ds in dsL:
         display_latest_year_data(ds)
-        display_main_plot(ds, w)
-        display_jumps(ds, w)
-        display_as_one_curve(ds, w)
-        display_as_one_curve(ds, w, rolling_only=True)
+        display_main_plot(ds, cmap)
+        display_jumps(ds, cmap)
+        display_as_one_curve(ds, cmap)
+        display_as_one_curve(ds, cmap, rolling_only=True)
         display_shifting_averages(ds)
         plt.show(block=False)
         input('Continue with any key: ')
@@ -568,32 +575,6 @@ def make_all_plots(comb_only=True):
             plt.close(num)
             gc.collect()
             plt.pause(0.5)
-
-
-def _scatter_example():
-    t = array([1, 2, 3, 4, 5, 6, 7, 8])
-    x = t
-
-    tt = array([5, 6, 7, 8])
-    xx = tt
-
-    tmin = 1
-    tmax = 8
-
-    tmin = min(t.min(), tt.min())
-    tmax = min(t.max(), tt.max())
-
-    sz = 5
-    fig, (ax1, ax2) = plt.subplots(2, 1, sharex=True)
-    ax1.scatter(t, x, s=sz,  c=t, marker='o', cmap='jet', vmin=tmin, vmax=tmax, lw=1, ec=None, label='long')
-    ax2.scatter(tt, xx, s=sz, c=tt, marker='o', cmap='jet', vmin=tmin, vmax=tmax, lw=1, ec=None, label='short')
-    ax1.legend(scatterpoints=5, ncol=2)
-    ax2.legend(scatterpoints=5, ncol=2)
-
-    plt.tight_layout()
-    fig.savefig('example.png')
-    plt.show()
-    exit(0)
 
 
 if __name__ == '__main__':
