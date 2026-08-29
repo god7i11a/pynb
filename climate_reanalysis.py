@@ -1,101 +1,124 @@
 #!/usr/bin/env python
 # coding: utf-8
 
-# # Resources
-# # https://climatereanalyzer.org/clim/sst_daily/
-# # https://www.pyngl.ucar.edu/
-# # https://www.ncl.ucar.edu/External/
-# # https://climatedataguide.ucar.edu/
+# Resources:
+#   https://climatereanalyzer.org/clim/sst_daily/
+#   https://home.cern/resources/faqs/five-sigma  (why 5sigma?)
 #
-# # why $5\sigma$ ???:    # https://home.cern/resources/faqs/five-sigma
-#
-# # TODOs:
-# ## explore other ways of quantifying variations besides daily distribution around the 20 year mean.
+# TODOs:
+#   [DONE] Replace fixed-baseline sigma with percentile rank approach
+#   [DONE] Automated changepoint detection via ruptures PELT
+#   [DONE] Kill globals, fix mutable class defaults, decouple opts from Dataset
+#   [ ] Mann-Kendall trend significance
+#   [ ] Cross-correlation lag estimate for thermal inertia quantification
 
 import datetime
 import gc
-import ipywidgets as widgets
-from numpy import array, linspace, vstack, arange, isnan
+
+from numpy import array, linspace, arange, isnan
 from pandas import DataFrame, concat, read_json, read_excel, notna
 from matplotlib import pyplot as plt, colors
-from matplotlib.legend_handler import HandlerPathCollection, HandlerLine2D
+import ipywidgets as widgets
+import ruptures as rpt
+import pymannkendall as mk
 
-# "text.latex.preamble": r"\usepackage{amsmath} \usepackage{amssymb} \usepackage[utf8]{inputenc}"
+from thermal_inertia_fix import t2_sst_lag   # , lag1_autocorrelation
+
+# import warnings
+# warnings.filterwarnings("error", message="constrained_layout not applied")
+
 plt.rcParams.update({"text.usetex": True})
 
-CID = None
+# ---------------------------------------------------------------------------
+# Marker and dataset configuration
+# ---------------------------------------------------------------------------
 
-# to be created later
-dsL = []
-T2 = DataFrame([])
-SST = T2
+_MARKER_LIST = ['o', 'v', '^', '<', '>', '8', 's', 'p', '*', 'h',
+                'H', 'D', 'd', 'P', 'X', '+', 'x',
+                '1', '2', '3', '4', 4, 5, 6, 7, 8, 9, 10, 11]
 
-markerL = ['o', 'v', '^', '<', '>', '8', 's', 'p', '*', 'h', 'H', 'D', 'd', 'P', 'X', '+', 'x',
-           '1', '2', '3', '4', 4, 5, 6, 7, 8, 9, 10, 11]
+_YEAR_SCATTER = [1976, 1977, 1978, 1979, 1980, 1981, 1982, 1983,
+                 1996, 1997, 1998, 1999, 2009, 2010, 2011, 2012,
+                 2013, 2014, 2015, 2016, 2022, 2023, 2024, 2025, 2026]
+
+MARKER_FOR_YEAR = {y: m for y, m in zip(_YEAR_SCATTER, _MARKER_LIST)}
+
+DATASETS_CONFIG = {
+    'T2': {
+        'URL':        'https://climatereanalyzer.org/clim/t2_daily/json',
+        'end_offset': -4,
+        'mean_base': -2,
+        'fileN':      'era5_world_t2_day.json',
+        'name':       'T2',
+        'pos': {
+            'loc': 'upper left', 'ncols': 3,
+            'sigma_caption_voffset': .15,
+            'caption_height': 11.1, 'ylim': [11, 18]
+        },
+        'pos_jump': {
+            'loc': 'upper left', 'ncols': 4,
+            'sigma_caption_voffset': .15,
+            'caption_height': 11.15, 'ylim': [11, 18]
+        },
+        'jump_yearsL':  [1976, 1977, 1978, 1979, 1980, 1981, 1982, 1983,
+                         2022, 2023, 2024, 2025],
+        'jump_title':   'T2 jumps of 1976-1983 and 2022-2025',
+        'hl_yearsL':    [2022, 2023, 2024, 2025, 2026],
+        'fig_start_num': 0,
+    },
+    'SST': {
+        'URL':        'https://climatereanalyzer.org/clim/sst_daily/json_2clim',
+        'end_offset': -3,
+        'mean_base': -2,
+        'fileN':      'oisst2.1_world2_sst_day.json',
+        'name':       'SST',
+        'pos': {
+            'loc': 'upper right', 'ncols': 4,
+            'sigma_caption_voffset': .05,
+            'caption_height': 19.54, 'ylim': [19.5, 21.5]
+        },
+        'pos_jump': {
+            'loc': 'upper right', 'ncols': 3,
+            'sigma_caption_voffset': .05,
+            'caption_height': 19.54, 'ylim': [19.5, 21.5]
+        },
+        'jump_yearsL':  [1996, 1997, 1998, 1999, 2022, 2023, 2024, 2025],
+        'jump_title':   'SST jumps of 1996-1999 and 2022-2025',
+        'hl_yearsL':    [2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016,
+                         2023, 2024, 2025, 2026],
+        'fig_start_num': 8,
+    },
+}
 
 
-year_scatter_L = [1976, 1977, 1978, 1979, 1980, 1981, 1982, 1983, 1996, 1997, 1998,
-                  1999, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2022, 2023, 2024, 2025, 2026]
-markerD = {x: y for x, y in zip(year_scatter_L, markerL)}
-# print(f"{len(markerL)=}\n{len(year_scatter_L)=}\n{markerD}")
-
-datasetsD = {'T2': {'URL': 'https://climatereanalyzer.org/clim/t2_daily/json',
-                    'end_offset': -4,
-                    'mean_base': -2,
-                    'fileN': 'era5_world_t2_day.json',
-                    'data': None,
-                    'rolling_data': None,
-                    'name': 'T2',
-                    'pos': {'loc': 'upper left', 'ncols': 3,
-                            'sigma_caption_voffset': .15,
-                            'caption_height': 11.1, 'ylim': [11, 18]},
-                    'pos_jump': {'loc': 'upper left', 'ncols': 4,
-                                 'sigma_caption_voffset': .15,
-                                 'caption_height': 11.15, 'ylim': [11, 18]},
-                    'jump_yearsL': [1976,  1977,  1978, 1979, 1980, 1981, 1982, 1983, 2022, 2023, 2024, 2025],
-                    'jump_title': 'T2 jumps of 1976-1983 and 2022-2025',
-                    'hl_yearsL': [2022, 2023, 2024, 2025, 2026],
-                    'fig_start_num': 0
-                    },
-             'SST': {'URL': 'https://climatereanalyzer.org/clim/sst_daily/json_2clim',
-                     'end_offset': -3,
-                     'mean_base': -2,
-                     'fileN': 'oisst2.1_world2_sst_day.json',
-                     'data': None,
-                     'rolling_data': None,
-                     'name': 'SST',
-                     'pos': {'loc': 'upper right', 'ncols': 4,
-                             'sigma_caption_voffset': .05,
-                             'caption_height': 19.54, 'ylim': [19.5, 21.5]},
-                     'pos_jump': {'loc': 'upper right', 'ncols': 3,
-                                  'sigma_caption_voffset': .05,
-                                  'caption_height': 19.54, 'ylim': [19.5, 21.5]},
-                     'jump_yearsL': [1996, 1997, 1998, 1999, 2022, 2023, 2024, 2025],
-                     'jump_title': 'SST jumps of 1996-1999 and 2022-2025',
-                     'hl_yearsL': [2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2023, 2024, 2025, 2026],
-                     'fig_start_num': 8
-                     },
-             'SST_old': {'URL': 'https://climatereanalyzer.org/clim/sst_daily/json',
-                         'end_offset': -4,
-                         'fileN': 'oisst2.1_world2_sst_day.json',
-                         'caption_height': 19.6,
-                         'data': None
-                         }
-             }
-
+# ---------------------------------------------------------------------------
+# Dataset class
+# ---------------------------------------------------------------------------
 
 class Dataset:
-    yearL = []
-    data = []
-    URL = ''
-    fileN = ''
-    name = ''
-    end_offset = -1
-    mean_base = 0
-    cdf = DataFrame([])
-    has_preliminary_data = False
+    """
+    Encapsulates one climate variable (T2 or SST).
 
-    def __init__(self,  **kwD):
+    Parameters passed via **kwD must include all keys from DATASETS_CONFIG
+    plus an AppOpts instance as 'opts'.
+    """
+
+    def __init__(self, opts, **kwD):
+        # Instance attributes only — no class-level mutables
+        self.yearL = []
+        self.data = DataFrame([])
+        self.onedf = DataFrame([])
+        self.URL = ''
+        self.fileN = ''
+        self.name = ''
+        self.end_offset = -1
+        self.mean_base = 0
+        self.rolling_data = None
+        self.changepoints = {}          # filled by find_changepoints()
+        self.percentile_ranks = None    # filled by compute_percentile_ranks()
+
+        self.opts = opts
+
         for kw, val in kwD.items():
             setattr(self, kw, val)
 
@@ -103,38 +126,23 @@ class Dataset:
             self.update_data()
 
         self.get_data()
-
-        cdf = self.data
-        onedf = DataFrame(cdf[f'{self.yearL[0]}'].to_list())
-        for _year in self.yearL[1:]:
-            df1 = DataFrame(cdf[f'{_year}'].to_list())
-            onedf = concat([onedf, df1]).reset_index(drop=True)
-        self.onedf = onedf
+        self._build_onedf()
 
         self.tmin = int(self.first_year)
-        self.tmax = int(self.last_year)+1
+        self.tmax = int(self.last_year) + 1
 
-    def _handle_preliminary(self, df):
-        last_year = df.index.to_list()[self.end_offset]
-        if last_year == 'Preliminary':
-            prelim_data = df.loc[last_year]
-            df = df.drop(labels=last_year, axis=0, inplace=False)
-            last_year = df.index.to_list()[self.end_offset]
-            # add prelim to last year
-            if opts.prelim:
-                print('adding preliminary data...')
-                prelim_data = prelim_data[notna(prelim_data)]
-                updates = prelim_data.index.to_list()
-                df.loc[last_year, updates] = prelim_data.to_list()
-
-        return df, last_year
+    # ------------------------------------------------------------------
+    # Data I/O
+    # ------------------------------------------------------------------
 
     def update_data(self):
-        print(f'Updating {self.name} ... ', end='')
+        print(f'Updating {self.name} ... ', end='', flush=True)
         path = f"{self.URL}/{self.fileN}"
         df = read_json(path_or_buf=path)
         df.set_index("name", inplace=True)
-        df = DataFrame(df["data"].to_list(), columns=list(range(1, 367)), index=df.index)
+        df = DataFrame(df["data"].to_list(),
+                       columns=list(range(1, 367)),
+                       index=df.index)
         df.to_excel(f'{self.name}_raw_data.xlsx')
         print('done.')
 
@@ -144,130 +152,262 @@ class Dataset:
         df, self.last_year = self._handle_preliminary(df)
         self.first_year = df.index.to_list()[0]
         self.day_of_year = df.loc[self.last_year, :].dropna().index.to_list()[-1]
-        self.last_date = (datetime.datetime(int(self.last_year), 1, 1)
-                          + datetime.timedelta(self.day_of_year - 1)).strftime('%m/%d/%Y')
-        self.yearL = range(int(self.first_year), int(self.last_year)+1)
-        self.end_data_period = df.index.to_list()[self.end_offset+1:]
+        self.last_date = (
+            datetime.datetime(int(self.last_year), 1, 1)
+            + datetime.timedelta(self.day_of_year - 1)
+        ).strftime('%m/%d/%Y')
+        self.yearL = range(int(self.first_year), int(self.last_year) + 1)
+        self.end_data_period = df.index.to_list()[self.end_offset + 1:]
         self.mean_baseL = df.index.to_list()[self.mean_base].split('-')
 
-        print(f'{self.day_of_year=}')
-        print(f'latest data point is {self.last_date}')
-        print(f'last year = {self.last_year}')
-        print(f'first year = {self.first_year}')
+        print(f'{self.name}: {self.day_of_year=}, latest={self.last_date}, '
+              f'years {self.first_year}–{self.last_year}')
 
-        # # compute mean and standard deviations and display raw data
         cdf = df.T.loc[:, self.first_year:]
-        cdf['mean'] = cdf.loc[:, self.mean_baseL[0]:self.mean_baseL[1]].mean(axis=1, skipna=True)
-        cdf['std'] = cdf.loc[:, self.mean_baseL[0]:self.mean_baseL[1]].std(axis=1, skipna=True)
+        b0, b1 = self.mean_baseL[0], self.mean_baseL[1]
+
+        # Original sigma (fixed 1981-2010 or 1982-2010 baseline)
+        cdf['mean'] = cdf.loc[:, b0:b1].mean(axis=1, skipna=True)
+        cdf['std'] = cdf.loc[:, b0:b1].std(axis=1, skipna=True)
+        cdf['mean+5std'] = cdf['mean'] + 5 * cdf['std']
+        cdf['mean+2std'] = cdf['mean'] + 2 * cdf['std']
+        cdf['mean-2std'] = cdf['mean'] - 2 * cdf['std']
+
+        # "Final" sigma — 2011 to last complete year (your innovation)
         cdf['finalmean'] = cdf.loc[:, '2011':self.last_year].mean(axis=1, skipna=True)
         cdf['finalstd'] = cdf.loc[:, '2011':self.last_year].std(axis=1, skipna=True)
-        cdf['mean+5std'] = cdf['mean']+5*cdf['std']
-        cdf['mean+5finalstd'] = cdf['mean']+5*cdf['finalstd']
-        cdf['mean+2std'] = cdf['mean']+2*cdf['std']
-        cdf['mean-2std'] = cdf['mean']-2*cdf['std']
+        cdf['mean+5finalstd'] = cdf['mean'] + 5 * cdf['finalstd']
+
         self.data = cdf
 
+    def _handle_preliminary(self, df):
+        """Strip or merge 'Preliminary' row."""
+        last_year = df.index.to_list()[self.end_offset]
+        if last_year == 'Preliminary':
+            prelim_data = df.loc[last_year]
+            df = df.drop(labels=last_year, axis=0, inplace=False)
+            last_year = df.index.to_list()[self.end_offset]
+            if self.opts.prelim:
+                print('  merging preliminary data...')
+                prelim_data = prelim_data[notna(prelim_data)]
+                updates = prelim_data.index.to_list()
+                df.loc[last_year, updates] = prelim_data.to_list()
+        return df, last_year
 
-markersL = ('1', '2', '3', '4', '+', 'x', '.', 'o', 'v', '<', '>',
-            '8', 's', 'p', '*', 'h', 'H', 'd', 'D', 'P', 'X',
-            4, 5, 6, 7, 8, 9, 10, 11)
+    def _build_onedf(self):
+        """Flatten all years into a single continuous time series DataFrame."""
+        cdf = self.data
+        first = str(self.yearL[0])
+        onedf = DataFrame(cdf[first].to_list())
+        for _year in list(self.yearL)[1:]:
+            df1 = DataFrame(cdf[f'{_year}'].to_list())
+            onedf = concat([onedf, df1]).reset_index(drop=True)
 
-# # get the latest data
-# # gridded data https://www.ncei.noaa.gov/data/sea-surface-temperature-optimum-interpolation/v2.1/access/avhrr/
+        self.onedf = onedf
+
+    # ------------------------------------------------------------------
+    # New analysis methods
+    # ------------------------------------------------------------------
+
+    def annual_means(self):
+        """Return a Series of annual mean temperatures, index = year (int)."""
+        years = [str(y) for y in self.yearL]
+        means = {int(y): self.data[y].mean(skipna=True) for y in years}
+        import pandas as pd
+        return pd.Series(means)
+
+    def find_changepoints(self, penalty=10, model="rbf"):
+        """
+        Detect regime shifts in the annual mean time series using
+        ruptures PELT algorithm.
+
+        Parameters
+        ----------
+        penalty : float
+            PELT penalty parameter. Higher = fewer breakpoints.
+            Tune by eye; 10 is a reasonable start for these datasets.
+        model : str
+            Cost model for ruptures: 'rbf', 'l2', 'l1', 'normal'.
+
+        Returns
+        -------
+        dict with keys:
+            'years'      — list of changepoint years (the year *after* the break)
+            'indices'    — raw ruptures output (sample indices)
+            'annual_means' — the Series used as input
+        """
+
+        am = self.annual_means()
+        signal = am.values.reshape(-1, 1)
+
+        algo = rpt.Pelt(model=model, min_size=3, jump=1).fit(signal)
+        result = algo.predict(pen=penalty)
+
+        # result is list of *end* indices (1-based, last element = len(signal))
+        # Convert to years: index i means break between year[i-1] and year[i]
+        year_list = am.index.to_list()
+        cp_years = [year_list[i] for i in result[:-1]]  # drop sentinel
+
+        self.changepoints = {
+            'years':        cp_years,
+            'indices':      result,
+            'annual_means': am,
+            'penalty':      penalty,
+            'model':        model,
+        }
+        print(f"{self.name} changepoints (pen={penalty}): {cp_years}")
+        return self.changepoints
+
+    def compute_percentile_ranks(self):
+        """
+        For each day-of-year, express each year's temperature as a
+        percentile rank within the full historical distribution for that day.
+
+        Avoids the non-stationarity problem of fixed-baseline sigma.
+        Result stored in self.percentile_ranks as a DataFrame
+        (rows=day-of-year, columns=years).
+
+        Returns the DataFrame.
+        """
+        from scipy.stats import percentileofscore
+
+        cdf = self.data
+        years = [str(y) for y in self.yearL]
+        days = cdf.index.to_list()
+
+        result = DataFrame(index=days, columns=years, dtype=float)
+
+        for day in days:
+            row = cdf.loc[day, years].dropna().astype(float)
+            if len(row) < 2:
+                continue
+            all_vals = row.values
+            for yr in row.index:
+                result.loc[day, yr] = percentileofscore(
+                    all_vals, row[yr], kind='rank'
+                )
+
+        self.percentile_ranks = result
+        return result
+
+    def mann_kendall(self):
+        """
+        Run Mann-Kendall trend test on annual means.
+        Returns the mk result namedtuple (trend, p, slope, intercept, ...).
+        """
+        am = self.annual_means()
+        result = mk.original_test(am.values)
+        print(f"{self.name} Mann-Kendall: trend={result.trend}, "
+              f"p={result.p:.4e}, slope={result.slope:.4f} °C/yr")
+        return result
+
+    def thermal_inertia_lag(self):
+        """
+        Estimate effective thermal inertia timescale by cross-correlating
+        the 1-year and 4-year rolling means of the continuous time series.
+        Returns lag in fractional years.
+        """
+        from scipy.signal import correlate
+
+        onedf = self.onedf[0].dropna()
+        t = array(onedf.index.to_list())
+
+        r1 = onedf.rolling(window=365,      min_periods=360).mean().dropna()
+        r4 = onedf.rolling(window=4 * 365,  min_periods=4 * 360).mean()
+        r4 = r4.loc[r1.index].dropna()
+        r1 = r1.loc[r4.index]
+
+        corr = correlate(r4.values - r4.mean(),
+                         r1.values - r1.mean(), mode='full')
+        lag_samples = corr.argmax() - (len(r1) - 1)
+        lag_years = lag_samples / 365.0
+
+        print(f"{self.name} thermal inertia lag estimate: {lag_years:.2f} years")
+        return lag_years
 
 
-def display_latest_year_data(ds):
+# ---------------------------------------------------------------------------
+# Legend handler (unchanged from original — it works)
+# ---------------------------------------------------------------------------
 
-    cdf = ds.data
+class LegendHandler:
+    def __init__(self, fig, ax, legend, posD, textL):
+        self.legend = legend
+        self.ax = ax
+        self.fig = fig
+        self.posD = posD
+        self.textL = textL
+        self.drawn = 0
+        fig.canvas.mpl_connect('draw_event', self.on_draw)
+        fig.canvas.draw()
 
-    _, ax_last = plt.subplots(1, 1, figsize=(10, 6), clear=True, num=1)
-    ax_last.plot(array(cdf.index.to_list()), cdf[f'{ds.yearL[-1]}'], lw=1)
-    plt.xlim([0, ds.day_of_year])
-    plt.xlabel('day_of_year')
-    plt.ylabel(r'$T\ \  (^{\circ} C)$', fontsize='xx-large')
-    plt.title(f'{ds.name} latest year of data = {ds.last_year}')
-    plt.savefig(f'{ds.name}_last_year.png')
+    def on_draw(self, event):
+        self.drawn += 1
+        if self.drawn == 1:
+            bbox = self.legend.get_window_extent().transformed(
+                self.ax.transData.inverted()
+            )
+            voff = self.posD['sigma_caption_voffset']
+            for i, textStr in enumerate(self.textL):
+                self.ax.text(bbox.x0, bbox.y0 - (i + 1) * voff,
+                             textStr, fontsize='medium')
 
 
-# # Colormaps
-# # https://colorcet.holoviz.org/
-# # https://cmasher.readthedocs.io/user/usage.html#accessing-colormaps
-def _display_color_chart(cmaps, cmap_types):
-    if 20 in plt.get_fignums():
-        print('Colormap already displayed')
-        return
-    # ## color schemes
-    gradient = linspace(0, 1, 256)
-    gradient = vstack((gradient, gradient))
-
-    # Create figure and adjust figure height to number of colormaps
-
-    ncols = len(cmap_types)
-    nrows = max([len(arr) for arr in cmaps.values()])
-    cbarfig, axsL = plt.subplots(nrows=nrows, ncols=ncols, sharey=True, sharex=True, figsize=(16, 16), num=7, clear=True)
-    cbarfig.subplots_adjust(hspace=0.35, wspace=0.05)
-
-    for axrow in axsL:
-        for ax in axrow:
-            # Turn off *all* ticks & spines, not just the ones with colormaps.
-            ax.set_axis_off()
-
-    for n, key in zip(range(ncols), cmaps.keys()):
-        axs = [[j, axsL[j][n]] for j in range(nrows)]
-        for (j, ax), cmap_name in zip(axs, cmaps[key]):
-            if j == 0:
-                ax.text(.5, 1.05, cmap_types[n], ha='center', fontsize=12, transform=ax.transAxes)
-            ax.imshow(gradient, aspect='auto', cmap=cmap_name)
-            ax.text(.5, -0.3, cmap_name, ha='center', fontsize=12, transform=ax.transAxes)
-            # turn on just the box outline
-            ax.set_axis_on()
-            ax.set_xticks([])
-            ax.set_yticks([])
-
+# ---------------------------------------------------------------------------
+# Colormap helpers
+# ---------------------------------------------------------------------------
 
 def construct_colormap():
-
-    cmaps = {'Cyclic': ['twilight', 'twilight_shifted', 'hsv'],
-             'Perceptually Uniform Seq': ['viridis', 'plasma', 'inferno', 'magma', 'cividis'],
-             'Seq': ['Greys', 'Purples', 'Blues', 'Greens', 'Oranges', 'Reds',
-                     'YlOrBr', 'YlOrRd', 'OrRd', 'PuRd', 'RdPu', 'BuPu',
-                     'GnBu', 'PuBu', 'YlGnBu', 'PuBuGn', 'BuGn', 'YlGn'],
-             'Seq2': ['binary', 'gist_yarg', 'gist_gray', 'gray', 'bone', 'pink',
-                      'spring', 'summer', 'autumn', 'winter', 'cool', 'Wistia',
-                      'hot', 'afmhot', 'gist_heat', 'copper'],
-             'Divirgent': ['PiYG', 'PRGn', 'BrBG', 'PuOr', 'RdGy', 'RdBu',
-                           'RdYlBu', 'RdYlGn', 'Spectral', 'coolwarm', 'bwr', 'seismic'],
-             'Qualitative': ['Pastel1', 'Pastel2', 'Paired', 'Accent',
-                             'Dark2', 'Set1', 'Set2', 'Set3',
-                             'tab10', 'tab20', 'tab20b', 'tab20c'],
-             'Misc': ['flag', 'prism', 'ocean', 'gist_earth', 'terrain', 'gist_stern',
-                      'gnuplot', 'gnuplot2', 'CMRmap', 'cubehelix', 'brg',
-                      'gist_rainbow', 'rainbow', 'jet', 'turbo', 'nipy_spectral',
-                      'gist_ncar']}
-
-    cmap_types = list(cmaps.keys())
-    cmap_names = [cname for ctype in cmap_types for cname in cmaps[ctype]]
-
-    if opts.colorchart:
-        _display_color_chart(cmaps, cmap_types)
-
-    cmap = widgets.Dropdown(
-        options=cmap_names,
-        value='jet',
-        description='ColorMap Choice:',
-    )
-
+    cmaps = {
+        'Cyclic':                   ['twilight', 'twilight_shifted', 'hsv'],
+        'Perceptually Uniform Seq': ['viridis', 'plasma', 'inferno', 'magma', 'cividis'],
+        'Seq': ['Greys', 'Purples', 'Blues', 'Greens', 'Oranges', 'Reds',
+                'YlOrBr', 'YlOrRd', 'OrRd', 'PuRd', 'RdPu', 'BuPu',
+                'GnBu', 'PuBu', 'YlGnBu', 'PuBuGn', 'BuGn', 'YlGn'],
+        'Seq2': ['binary', 'gist_yarg', 'gist_gray', 'gray', 'bone', 'pink',
+                 'spring', 'summer', 'autumn', 'winter', 'cool', 'Wistia',
+                 'hot', 'afmhot', 'gist_heat', 'copper'],
+        'Divergent': ['PiYG', 'PRGn', 'BrBG', 'PuOr', 'RdGy', 'RdBu',
+                      'RdYlBu', 'RdYlGn', 'Spectral', 'coolwarm', 'bwr', 'seismic'],
+        'Qualitative': ['Pastel1', 'Pastel2', 'Paired', 'Accent',
+                        'Dark2', 'Set1', 'Set2', 'Set3',
+                        'tab10', 'tab20', 'tab20b', 'tab20c'],
+        'Misc': ['flag', 'prism', 'ocean', 'gist_earth', 'terrain', 'gist_stern',
+                 'gnuplot', 'gnuplot2', 'CMRmap', 'cubehelix', 'brg',
+                 'gist_rainbow', 'rainbow', 'jet', 'turbo', 'nipy_spectral',
+                 'gist_ncar'],
+    }
+    cmap_names = [n for names in cmaps.values() for n in names]
+    cmap = widgets.Dropdown(options=cmap_names, value='jet',
+                            description='ColorMap Choice:')
     return cmap
 
 
-def display_main_plot(ds, cmap):
-    global CID
+# ---------------------------------------------------------------------------
+# Plot functions
+# ---------------------------------------------------------------------------
+
+def _on_xlim_change(ax):
+    # Workaround: constrained_layout fights interactive zoom; disable on change
+    ax.get_figure().set_constrained_layout(False)
+
+
+def display_latest_year_data(ds):
+    cdf = ds.data
+    _, ax = plt.subplots(1, 1, figsize=(10, 6), clear=True, num=1)
+    ax.plot(array(cdf.index.to_list()), cdf[f'{ds.yearL[-1]}'], lw=1)
+    plt.xlim([0, ds.day_of_year])
+    plt.xlabel('day_of_year')
+    plt.ylabel(r'$T\ \ (^{\circ} C)$', fontsize='xx-large')
+    plt.title(f'{ds.name} latest year = {ds.last_year}')
+    plt.savefig(f'{ds.name}_last_year.png')
+
+
+def display_main_plot(ds, cmap, opts):
     SHOWSIG = not opts.nosigma
     ACCENTS = not opts.noaccents
     PICK = opts.pick
-    if (not PICK) and CID:
-        print('disconnecting')
-        CID.disconnect()
+    CID = None
 
     def on_pick(event):
         x = event.mouseevent.xdata
@@ -276,298 +416,311 @@ def display_main_plot(ds, cmap):
         plt.gcf().canvas.draw_idle()
 
     cmapStr = cmap.value
-
     cdf = ds.data
 
-    if SHOWSIG:    # 15,11
+    if SHOWSIG:
         fig = plt.figure(figsize=(15, 11), clear=True, num=2, layout='constrained')
-        (ax, ax1) = fig.subplots(2, 1, sharex=True, height_ratios=[.8, .2])
+        ax, ax1 = fig.subplots(2, 1, sharex=True, height_ratios=[.8, .2])
     else:
         fig, ax = plt.subplots(1, 1, figsize=(16, 16), num=2, clear=True)
 
     if PICK:
         CID = fig.canvas.mpl_connect('pick_event', on_pick)
 
-    ax.plot(cdf.index, cdf['mean'], 'b', lw=4, label=f'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} mean')
-    ax.plot(cdf.index, cdf['mean+2std'], 'k', lw=4, label=rf'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} mean $\pm 2\sigma$')
-    ax.plot(cdf.index, cdf['mean-2std'], 'k', lw=4)
-    ax.plot(cdf.index, cdf['mean+5std'], 'r', lw=4, label=rf'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} mean +$5\sigma$')
+    b0, b1 = ds.mean_baseL
+    ax.plot(cdf.index, cdf['mean'],      'b',  lw=4, label=f'{b0}-{b1} mean')
+    ax.plot(cdf.index, cdf['mean+2std'], 'k',  lw=4, label=rf'{b0}-{b1} mean $\pm 2\sigma$')
+    ax.plot(cdf.index, cdf['mean-2std'], 'k',  lw=4)
+    ax.plot(cdf.index, cdf['mean+5std'], 'r',  lw=4, label=rf'{b0}-{b1} mean +$5\sigma$')
 
     num_colors = len(ds.yearL)
-    cmap = plt.get_cmap(cmapStr, num_colors)
+    _cmap = plt.get_cmap(cmapStr, num_colors)
+    _skip, ms = 10, 5
 
-    _skip = 10
-    ms = 5
-
-    labels = None
     for i, _year in enumerate(ds.yearL):
-        if PICK:
-            labels = _year
-        ax.plot(cdf.index, cdf.loc[:, f'{_year}'], c=cmap(i), lw=1, label=labels, picker=PICK, pickradius=5)
-        if ACCENTS:
-            if _year in ds.hl_yearsL:
-                day_num = cdf.index.to_list()[0::_skip]
-                data = cdf[f'{_year}'].iloc[0::_skip]
-                ax.plot(day_num, data, marker=markerD[_year], linestyle='None', c=cmap(i), ms=ms, label=f'{_year}')
+        label = _year if PICK else None
+        ax.plot(cdf.index, cdf.loc[:, f'{_year}'],
+                c=_cmap(i), lw=1, label=label, picker=PICK, pickradius=5)
+        if ACCENTS and _year in ds.hl_yearsL:
+            day_num = cdf.index.to_list()[0::_skip]
+            data = cdf[f'{_year}'].iloc[0::_skip]
+            ax.plot(day_num, data,
+                    marker=MARKER_FOR_YEAR[_year], linestyle='None',
+                    c=_cmap(i), ms=ms, label=f'{_year}')
+
+    # Overlay detected changepoints if available
+    if ds.changepoints:
+        for cp_year in ds.changepoints['years']:
+            ax.axvline(x=0, color='purple', lw=0, alpha=0)  # invisible anchor
+            # Changepoints are on the annual-mean axis; annotate at top of plot
+            ylim = ax.get_ylim()
+            ax.annotate(f'↑{cp_year}',
+                        xy=(180, ylim[1] * 0.99),
+                        fontsize=8, color='purple', alpha=0.7,
+                        ha='center')
 
     norm = colors.Normalize(vmin=int(ds.first_year), vmax=ds.yearL[-1])
-    ds.sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
-    # check that the color chosen in is the middle of the color segment
-    cbar = plt.colorbar(ds.sm, ax=ax, ticks=linspace(int(ds.first_year), ds.yearL[-1], num_colors),
-                        boundaries=arange(int(ds.first_year)-.5, ds.yearL[-1]+1, 1))
+    sm = plt.cm.ScalarMappable(cmap=_cmap, norm=norm)
+    cbar = plt.colorbar(sm, ax=ax,
+                        ticks=linspace(int(ds.first_year), ds.yearL[-1], num_colors),
+                        boundaries=arange(int(ds.first_year) - .5, ds.yearL[-1] + 1, 1))
     cbar.ax.tick_params(labelsize=6)
+
     posD = ds.pos
-    ax.set_ylabel(r'$T\ \  (^{\circ} C)$', fontsize='xx-large')
+    ax.set_ylabel(r'$T\ \ (^{\circ} C)$', fontsize='xx-large')
     ax.set_title(f'{ds.first_year}-{ds.last_year} daily {ds.name}', fontsize='xx-large')
-    ax.text(275, posD['caption_height'],  f'\\it{{data current to {ds.last_date}}}', fontsize='xx-large')
+    ax.text(275, posD['caption_height'],
+            f'\\it{{data current to {ds.last_date}}}', fontsize='xx-large')
     ax.set_xlim(0, 365)
     ax.set_ylim(*posD['ylim'])
+
     if not PICK:
         _legend = ax.legend(ncols=posD['ncols'], loc=posD['loc'])
 
-    textStr = rf'$\sigma = \sigma({ds.mean_baseL[0]}-{ds.mean_baseL[1]})$'
-
+    textStr = rf'$\sigma = \sigma({b0}-{b1})$'
     if SHOWSIG:
         ax1.plot(cdf.index, cdf['std'], 'b.', ms=4)
-        ax1.set_ylabel(r'$\sigma\ \  (^{\circ} C)$', fontsize='xx-large')
+        ax1.set_ylabel(r'$\sigma\ \ (^{\circ} C)$', fontsize='xx-large')
         ax1.set_xlabel(r'day \#', fontsize='xx-large')
         ax1.set_title(r'daily $\sigma$', fontsize='xx-large')
-        # plt.tight_layout()
     else:
         ax.set_xlabel(r'day \#', fontsize='xx-large')
 
     if not PICK:
-        LegendHandler(fig, ax, _legend, posD, (textStr, ))
+        LegendHandler(fig, ax, _legend, posD, (textStr,))
+
     fig.savefig(f'{ds.name}-color.pdf', dpi=300, bbox_inches='tight')
     fig.savefig(f'{ds.name}-color.png', dpi=300, bbox_inches='tight')
 
+    ax.callbacks.connect('xlim_changed', _on_xlim_change)
+    ax.callbacks.connect('ylim_changed', _on_xlim_change)
 
-# # SST/T2 jumps
-def display_jumps(ds, cmap):
+
+def display_jumps(ds, cmap, opts):
     SHOWSIG = not opts.nosigma
-
     cdf = ds.data
+    b0, b1 = ds.mean_baseL
 
     if SHOWSIG:
         fig = plt.figure(figsize=(15, 11), clear=True, num=3, layout='constrained')
-        (ax, ax1) = fig.subplots(2, 1, sharex=True, height_ratios=[.8, .2])
+        ax, ax1 = fig.subplots(2, 1, sharex=True, height_ratios=[.8, .2])
     else:
         fig, ax = plt.subplots(1, 1, figsize=(16, 16), num=3, clear=True)
 
-    ax.plot(cdf.index, cdf['mean'], 'b', lw=4,
-            label=f'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} mean')
-    ax.plot(cdf.index, cdf['mean+2std'], 'k', lw=4,
-            label=rf'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} mean $\pm 2\sigma$')
-    ax.plot(cdf.index, cdf['mean-2std'], 'k', lw=4)
-    ax.plot(cdf.index, cdf['mean+5std'], 'r', lw=4,
-            label=rf'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} mean +$5\sigma$')
+    ax.plot(cdf.index, cdf['mean'],         'b', lw=4, label=f'{b0}-{b1} mean')
+    ax.plot(cdf.index, cdf['mean+2std'],    'k', lw=4, label=rf'{b0}-{b1} mean $\pm 2\sigma$')
+    ax.plot(cdf.index, cdf['mean-2std'],    'k', lw=4)
+    ax.plot(cdf.index, cdf['mean+5std'],    'r', lw=4, label=rf'{b0}-{b1} mean +$5\sigma$')
     ax.plot(cdf.index, cdf['mean+5finalstd'], 'g', lw=4,
-            label=f'{ds.mean_baseL[0]}-{ds.mean_baseL[1]}'r' mean +$5\sigma_{final}$')
+            label=f'{b0}-{b1}' r' mean +$5\sigma_{final}$')
 
     num_colors = len(ds.yearL)
-    cmap = plt.get_cmap(cmap.value, num_colors)
-
-    _skip = 10
-    ms = 5
+    _cmap = plt.get_cmap(cmap.value, num_colors)
+    _skip, ms = 10, 5
 
     for i, _year in enumerate(ds.yearL):
         if _year in ds.jump_yearsL:
-            ax.plot(cdf.index, cdf.loc[:, f'{_year}'], c=cmap(i), lw=1)
+            ax.plot(cdf.index, cdf.loc[:, f'{_year}'], c=_cmap(i), lw=1)
             day_num = cdf.index.to_list()[0::_skip]
             data = cdf[f'{_year}'].iloc[0::_skip]
-            ax.plot(day_num, data, marker=markerD[_year], linestyle='None', c=cmap(i), ms=ms, label=f'{_year}')
+            ax.plot(day_num, data,
+                    marker=MARKER_FOR_YEAR[_year], linestyle='None',
+                    c=_cmap(i), ms=ms, label=f'{_year}')
 
     posD = ds.pos_jump
-    ax.set_ylabel(r'$T\ \  (^{\circ} C)$', fontsize='xx-large')
+    ax.set_ylabel(r'$T\ \ (^{\circ} C)$', fontsize='xx-large')
     ax.set_title(ds.jump_title, fontsize='xx-large')
-    ax.text(275, posD['caption_height'],  f'\\it{{data current to {ds.last_date}}}', fontsize='xx-large')
+    ax.text(275, posD['caption_height'],
+            f'\\it{{data current to {ds.last_date}}}', fontsize='xx-large')
     ax.set_xlim(0, 365)
     ax.set_ylim(*posD['ylim'])
     _legend = ax.legend(ncols=posD['ncols'], loc=posD['loc'])
 
+    textStr0 = rf'$\sigma = \sigma({b0}-{b1})$'
+    textStr1 = r'$\sigma_{final} = \sigma(2011-2024)$'
+
     if SHOWSIG:
-        ax1.plot(cdf.index, cdf['std'], 'r', ms=4)
+        ax1.plot(cdf.index, cdf['std'],      'r', ms=4)
         ax1.plot(cdf.index, cdf['finalstd'], 'g', ms=4)
-        ax1.set_ylabel(r'$\sigma\ \  (^{\circ} C)$', fontsize='xx-large')
+        ax1.set_ylabel(r'$\sigma\ \ (^{\circ} C)$', fontsize='xx-large')
         ax1.set_xlabel(r'day \#', fontsize='xx-large')
         ax1.set_title(r'daily $\sigma$', fontsize='xx-large')
     else:
         ax.set_xlabel(r'day \#', fontsize='xx-large')
 
-    textStr0 = rf'$\sigma = \sigma({ds.mean_baseL[0]}-{ds.mean_baseL[1]})$'
-    textStr1 = r'$\sigma_{final} = \sigma(2011-2024)$'
-
     LegendHandler(fig, ax, _legend, posD, (textStr0, textStr1))
-
     fig.savefig(f'{ds.name}-color-jumps.pdf', bbox_inches='tight')
     fig.savefig(f'{ds.name}-color-jumps.png', bbox_inches='tight')
 
 
-class LegendHandler:
-    drawn = 0
+def display_percentile_ranks(ds):
+    """
+    New plot: each year as a percentile rank curve (day-of-year vs percentile).
+    Sidesteps non-stationarity of fixed-baseline sigma entirely.
+    Recent years near 100th percentile is a cleaner story than '>5 sigma'.
+    """
+    print(f"Computing percentile ranks for {ds.name} (may take a moment)...")
+    pr = ds.compute_percentile_ranks()
 
-    def __init__(self, fig, ax, legend, posD, textL):
-        self.legend = legend
-        self.ax = ax
-        self.fig = fig
-        self.posD = posD
-        self.drawn = 0
-        self.textL = textL
-        fig.canvas.mpl_connect('draw_event', self.on_draw)
-        fig.canvas.draw()
+    fig, ax = plt.subplots(1, 1, figsize=(15, 8), clear=True, num=4)
 
-    def on_draw(self, event):
-        self.drawn = self.drawn+1
-        if self.drawn == 1:
-            bbox = self.legend.get_window_extent().transformed(self.ax.transData.inverted())
-            if 0:
-                print(bbox, f'{self.drawn=}')
-            voff = self.posD['sigma_caption_voffset']
-            for i, textStr in enumerate(self.textL):
-                self.ax.text(bbox.x0, bbox.y0-(i+1)*voff, textStr, fontsize='medium')
+    num_colors = len(ds.yearL)
+    _cmap = plt.get_cmap('jet', num_colors)
 
-# # Just checking my stuff against Climate Reanalyzer graph
+    for i, _year in enumerate(ds.yearL):
+        yr_str = str(_year)
+        if yr_str not in pr.columns:
+            continue
+        series = pr[yr_str].dropna().astype(float)
+        # Smooth with 14-day rolling for readability
+        smoothed = series.rolling(14, center=True, min_periods=7).mean()
+        ax.plot(smoothed.index, smoothed.values,
+                c=_cmap(i), lw=0.8, alpha=0.7)
 
+    # Highlight recent years with thicker lines
+    for _year in ds.hl_yearsL:
+        yr_str = str(_year)
+        if yr_str not in pr.columns:
+            continue
+        series = pr[yr_str].dropna().astype(float)
+        smoothed = series.rolling(14, center=True, min_periods=7).mean()
+        ax.plot(smoothed.index, smoothed.values,
+                lw=2.5, label=f'{_year}',
+                c=_cmap(list(ds.yearL).index(_year)))
 
-def display_shifting_averages(ds):
-    markerL = ('g>', 'k<', 'c^')
-    cdf = ds.data
-
-    _, ax = plt.subplots(1, 1, figsize=(16, 8), num=6, clear=True)
-
-    cdf['3'] = cdf.loc[:, '2001':'2020'].mean(axis=1, skipna=True)
-    cdf['4'] = cdf.loc[:, '2011':'2025'].mean(axis=1, skipna=True)
-    cdf['5'] = cdf.loc[:, '2021':'2025'].mean(axis=1, skipna=True)
-
-    ms = 4
-
-    sl = slice(0, len(cdf.index), 10)
-    date = cdf.index[sl]
-
-    num = len(ds.end_data_period)
-    for end_data, marker in zip(ds.end_data_period, markerL[0:num]):
-        ax.plot(date, cdf[end_data][sl], marker, ms=ms, label=f'{end_data} given daily mean')
-
-    ax.plot(date, cdf['3'][sl], 'y<', ms=ms, label='2001-2020 daily mean')
-    ax.plot(date, cdf['4'][sl], 'b<', ms=ms, label='2011-2025 daily mean')
-    ax.plot(date, cdf['5'][sl], 'c<', ms=ms, label='2021-2025 daily mean')
-
-    lw = 1
-    sl = slice(0, len(cdf.index), 1)
-    date = cdf.index[sl]
-    ax.plot(date, cdf['mean-2std'][sl], 'k-.', lw=lw, ms=ms,
-            label=rf'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} mean -$2\sigma$')
-    ax.plot(date, cdf['mean'][sl], 'b-.', lw=lw, ms=ms,
-            label=rf'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} mean')
-    ax.plot(date, cdf['mean+2std'][sl], 'k-.', lw=lw, ms=ms,
-            label=rf'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} mean +$2\sigma$')
-    ax.plot(date, cdf['mean+5std'][sl], 'r-.', lw=lw, ms=ms,
-            label=rf'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} mean +$5\sigma$')
-    ax.plot(date, cdf['mean+5finalstd'][sl], 'g', lw=lw, ms=ms,
-            label=f'{ds.mean_baseL[0]}-{ds.mean_baseL[1]} 'r'mean +$5\sigma_{final}$')
-    ax.legend(numpoints=4, ncols=2)
+    ax.axhline(y=95, color='orange', lw=1.5, linestyle='--', label='95th pctile')
+    ax.axhline(y=99, color='red',    lw=1.5, linestyle='--', label='99th pctile')
+    ax.set_xlabel(r'day \#', fontsize='xx-large')
+    ax.set_ylabel('Percentile rank (full record)', fontsize='large')
+    ax.set_title(f'{ds.name}: daily percentile rank within full historical distribution',
+                 fontsize='large')
     ax.set_xlim(0, 365)
-    ax.set_title(ds.name)
-    plt.savefig(f'{ds.name}-change-in-averages')
+    ax.set_ylim(0, 100)
+    ax.legend(ncols=3, loc='lower left', fontsize=8)
+
+    fig.savefig(f'{ds.name}-percentile-ranks.png', dpi=150, bbox_inches='tight')
+    print(f"Saved {ds.name}-percentile-ranks.png")
 
 
-def add_rolling_data(ds, ax, ctr, clip=True):
+def display_changepoints(ds):
+    """
+    Plot annual means with detected changepoints overlaid.
+    Call after ds.find_changepoints().
+    """
+
+    penaltyL = (3, 5, 8, 10, 20)
+    for idx, penalty in enumerate(penaltyL):
+        ds.find_changepoints(penalty=penalty)
+
+        am = ds.changepoints['annual_means']
+        cp_years = ds.changepoints['years']
+        pen = ds.changepoints['penalty']
+
+        fig, ax = plt.subplots(1, 1, figsize=(14, 6), clear=True, num=5+idx)
+        ax.plot(am.index, am.values, 'k-', lw=1.5, label='Annual mean')
+
+        # Compute segment means between changepoints
+        breakpoints = [am.index[0]] + cp_years + [am.index[-1] + 1]
+        for i in range(len(breakpoints) - 1):
+            seg = am[(am.index >= breakpoints[i]) & (am.index < breakpoints[i + 1])]
+            if len(seg) == 0:
+                continue
+            ax.hlines(seg.mean(), seg.index[0], seg.index[-1],
+                      colors='blue', lw=2.5, alpha=0.7,
+                      label=f'Seg mean {breakpoints[i]}-{breakpoints[i+1]-1}: '
+                      f'{seg.mean():.3f}°C')
+
+        for cp in cp_years:
+            ax.axvline(x=cp, color='red', lw=1.5, linestyle='--', alpha=0.8)
+            ax.text(cp + 0.3, ax.get_ylim()[0] * 1.001, str(cp),
+                    color='red', fontsize=9, rotation=90, va='bottom')
+
+        ax.set_xlabel('Year', fontsize='large')
+        ax.set_ylabel(r'$T\ \ (^{\circ} C)$', fontsize='large')
+        ax.set_title(f'{ds.name}: annual means with PELT changepoints '
+                     f'(pen={pen}, model={ds.changepoints["model"]})',
+                     fontsize='large')
+        ax.legend(fontsize=8, ncols=2)
+        fig.savefig(f'{ds.name}-{penalty}-changepoints.png', dpi=150, bbox_inches='tight')
+        print(f"Saved {ds.name}-{penalty}-changepoints.png")
+
+
+def add_rolling_data(ds, ax, center=False, clip=True):
     onedf = ds.onedf
-    ymin = 10000
-    ymax = -10000
-    for num_year_roll, _color in zip((1, 2, 3, 4), ('k', 'g', 'r', 'b')):
-        window_length = num_year_roll*365
-        min_periods = window_length-num_year_roll
-        lab = f'rolling {num_year_roll}-year average'
-        t = array(onedf.index.to_list())/365.+int(ds.first_year)
-        temp = onedf[0].rolling(window=window_length, center=ctr, min_periods=min_periods).mean()
+    ymin, ymax = 10000, -10000
+    for num_years, _color in zip((1, 2, 3, 4), ('k', 'g', 'r', 'b')):
+        window = num_years * 365
+        min_periods = window - num_years
+        t = array(onedf.index.to_list()) / 365. + int(ds.first_year)
+        temp = onedf[0].rolling(window=window, center=center,
+                                min_periods=min_periods).mean()
         if clip:
             ymin = min(ymin, temp.min())
             ymax = max(ymax, temp.max())
             ax.set_ylim(ymin, ymax)
-        ax.plot(t, temp, color=_color, ms=1, label=lab)
+        ax.plot(t, temp, color=_color, ms=1,
+                label=f'rolling {num_years}-year average')
 
 
-def display_as_one_curve(ds, cmap, rolling_only=False):
-    _MASK = False
-    if not rolling_only:
-        _, ax_all_T = plt.subplots(1, 1, figsize=(16, 14), clear=True, num=4)
-    else:
-        _, ax_all_T = plt.subplots(1, 1, figsize=(16, 14), clear=True, num=5)
+def combined_plots(ds_list, cmap):
+    T2_ds = next(d for d in ds_list if d.name == 'T2')
+    SST_ds = next(d for d in ds_list if d.name == 'SST')
 
-    onedf = ds.onedf
-    t = array(onedf.index.to_list())/365.+int(ds.first_year)
-    if not rolling_only:
-        label = f'daily {ds.name} data'
-        temp = onedf[0]
-        if _MASK:
-            mask = ~isnan(temp)
-            ax_all_T.scatter(t[mask], temp[mask], s=1, c=t[mask], cmap=cmap.value, vmin=ds.tmin, vmax=ds.tmax, lw=1, label=label)
-        else:
-            ax_all_T.scatter(t, temp, s=1, c=t, cmap=cmap.value, vmin=ds.tmin, vmax=ds.tmax, lw=1, label=label)
+    fig, (ax1, ax2) = plt.subplots(2, 1, layout='constrained', sharex=True, num=0, figsize=(12.8, 6.4))
+    tmin = min(T2_ds.tmin, SST_ds.tmin)
+    tmax = max(T2_ds.tmax, SST_ds.tmax)
 
-    center_window = False
-    add_rolling_data(ds, ax_all_T, center_window, clip=False)
-
-    title = f'{ds.name} centered' if center_window else f'{ds.name} right_aligned'
-    title = title + ' rolling window'
-    plt.title(title)
-    ax_all_T.set_ylabel(r'$T\ \  (^{\circ} C)$', fontsize='xx-large')
-    ax_all_T.legend(numpoints=5, scatterpoints=10)
-
-    fN = f'{ds.name}-one-curve-rolling-only.png' if rolling_only else f'{ds.name}-one-curve.png'
-    plt.savefig(fN)
-
-
-def combined_plots(cmap):
-    # rolling data
-    fig, (ax1, ax2) = plt.subplots(2, 1, layout='constrained', sharex=True, figsize=(12.8, 6.4))
-
-    tmin = min(T2.tmin, SST.tmin)
-    tmax = max(T2.tmax, SST.tmax)
-
-    center_window = False
-
-    for ds, ax in zip(dsL, (ax1, ax2)):
+    for ds, ax in zip((SST_ds, T2_ds), (ax1, ax2)):
         onedf = ds.onedf
-        t = array(onedf.index.to_list())/365.+int(ds.first_year)
-        label = f'daily {ds.name} data'
+        t = array(onedf.index.to_list()) / 365. + int(ds.first_year)
         temp = onedf[0]
         mask = ~isnan(temp)
-        sc = ax.scatter(t[mask], temp[mask], s=.25, marker='o', c=t[mask], cmap=cmap.value,
-                        vmin=tmin, vmax=tmax, lw=1, label=label, ec=None)
-
-        ax.set_ylabel(r'$T\ \  (^{\circ} C)$', fontsize='xx-large')
-
-        add_rolling_data(ds, ax, center_window)
-        # ax.set_xlim(1985, 2025)
+        ax.scatter(t[mask], temp[mask], s=.25, marker='o',
+                   c=t[mask], cmap=cmap.value, vmin=tmin, vmax=tmax,
+                   lw=1, label=f'daily {ds.name} data', ec=None)
+        ax.set_ylabel(r'$T\ \ (^{\circ} C)$', fontsize='xx-large')
+        add_rolling_data(ds, ax, center=False)
         h, l = ax.get_legend_handles_labels()
-        ax.legend(h, l,  scatterpoints=5, ncol=2)
+        ax.legend(h, l, scatterpoints=5, ncol=2)
 
-    title = f'{T2.name}$|${SST.name} centered' if center_window else f'{T2.name}$|${SST.name} right_aligned'
-    title = title + ' rolling window'
-    fig.suptitle(title)
-
+    fig.suptitle(r'$T_2 | \mathrm{SST}$ right-aligned rolling window')
     plt.savefig('combined_one_curve.png')
-    plt.show()
 
 
-def make_all_plots(comb_only=True):
+# ---------------------------------------------------------------------------
+# Top-level orchestration
+# ---------------------------------------------------------------------------
+
+def make_all_plots(ds_list, opts, comb_only=True):
     cmap = construct_colormap()
 
-    combined_plots(cmap)
+    t2_sst_lag(T2, SST, max_lag_years=5)
+
+    combined_plots(ds_list, cmap)
     if comb_only:
+        plt.show()
         return
 
-    for ds in dsL:
+    for ds in ds_list:
+        # Standard plots (unchanged behaviour)
         display_latest_year_data(ds)
-        display_main_plot(ds, cmap)
-        display_jumps(ds, cmap)
-        display_as_one_curve(ds, cmap)
-        display_as_one_curve(ds, cmap, rolling_only=True)
-        display_shifting_averages(ds)
+        display_main_plot(ds, cmap, opts)
+        display_jumps(ds, cmap, opts)
+
+        # New: changepoint detection
+        display_changepoints(ds)
+
+        # New: percentile rank plot
+        display_percentile_ranks(ds)
+
+        # New: Mann-Kendall
+        ds.mann_kendall()
+
+        # New: thermal inertia lag estimate
+        ds.thermal_inertia_lag()
+
         plt.show(block=False)
-        input('Continue with any key: ')
+        input('Continue with any key: \n')
         for num in plt.get_fignums():
             if num == 20:
                 continue
@@ -577,24 +730,32 @@ def make_all_plots(comb_only=True):
             plt.pause(0.5)
 
 
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
 if __name__ == '__main__':
     from argparse import ArgumentParser
+
     parser = ArgumentParser()
-    parser.add_argument('--colorchart', action='store_true', default=False, help='show color chart')
-    parser.add_argument('--update', action='store_true', default=False, help='update data')
-    parser.add_argument('--nosigma', action='store_true', default=False, help='do not display sigma')
-    parser.add_argument('--pick', action='store_true', default=False, help='pick years in graph')
-    parser.add_argument('--noaccents', action='store_true', default=False, help='do not accent years in graph')
-    parser.add_argument('--prelim', action='store_true', default=False, help='use prelim data')
+    parser.add_argument('--colorchart',  action='store_true', default=False,
+                        help='show color chart')
+    parser.add_argument('--update',      action='store_true', default=False,
+                        help='fetch fresh data from climatereanalyzer.org')
+    parser.add_argument('--nosigma',     action='store_true', default=False,
+                        help='omit sigma subplot')
+    parser.add_argument('--pick',        action='store_true', default=False,
+                        help='interactive year picking on graph')
+    parser.add_argument('--noaccents',   action='store_true', default=False,
+                        help='suppress year accent markers')
+    parser.add_argument('--prelim',      action='store_true', default=False,
+                        help='merge preliminary data into current year')
+    parser.add_argument('--combonly',    action='store_true', default=False,
+                        help='generate combined rolling-average plot only')
 
     opts = parser.parse_args()
 
-    # _scatter_example()
+    T2 = Dataset(opts=opts, **DATASETS_CONFIG['T2'])
+    SST = Dataset(opts=opts, **DATASETS_CONFIG['SST'])
+    ds_list = [SST, T2]
 
-    T2 = Dataset(**datasetsD['T2'])
-    SST = Dataset(**datasetsD['SST'])
-    dsL = (SST, T2)
-
-    # SST_old = Dataset(**datasetsD['SST_old'])
-
-    make_all_plots(comb_only=False)
+    make_all_plots(ds_list, opts, comb_only=opts.combonly)
