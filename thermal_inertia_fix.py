@@ -89,12 +89,11 @@ def t2_sst_lag(t2_ds, sst_ds, smoothing_window=365, max_lag_years=5):
           f"({len(common_t)} daily points, "
           f"~{len(common_t)//365} years)")
 
-    fig, ax = plt.subplots()
+    fig, ax = plt.subplots(num=6)
     ax.plot(common_t, t2_interp, 'b', lw=0.5, label='T2 interp')
     ax.plot(common_t, sst_interp, 'orange', lw=0.5, label='SST interp')
     ax.legend()
     plt.savefig('check_interp.png')
-    plt.show()
 
     # Collapse to ANNUAL MEANS rather than box-smoothing the daily series.
     # A box-smooth with a 365-day window does NOT fully remove the seasonal
@@ -166,7 +165,7 @@ def t2_sst_lag(t2_ds, sst_ds, smoothing_window=365, max_lag_years=5):
 
 def plot_lag_result(result, save_path='T2_SST_lag.png'):
     lags, corr = result['corr_curve']
-    fig, ax = plt.subplots(1, 1, figsize=(8, 5))
+    fig, ax = plt.subplots(1, 1, figsize=(8, 5), num=5)
     ax.plot(lags, corr, 'b-', lw=1.5)
     ax.axvline(result['lag_years'], color='red', linestyle='--',
                label=f"best lag = {result['lag_years']:.2f} yr")

@@ -17,6 +17,10 @@ import gc
 
 from numpy import array, linspace, arange, isnan
 from pandas import DataFrame, concat, read_json, read_excel, notna
+import pandas as pd
+from scipy.stats import percentileofscore
+from scipy.signal import correlate
+
 from matplotlib import pyplot as plt, colors
 import ipywidgets as widgets
 import ruptures as rpt
@@ -41,7 +45,7 @@ _YEAR_SCATTER = [1976, 1977, 1978, 1979, 1980, 1981, 1982, 1983,
                  1996, 1997, 1998, 1999, 2009, 2010, 2011, 2012,
                  2013, 2014, 2015, 2016, 2022, 2023, 2024, 2025, 2026]
 
-MARKER_FOR_YEAR = {y: m for y, m in zip(_YEAR_SCATTER, _MARKER_LIST)}
+MARKER_FOR_YEAR = dict(zip(_YEAR_SCATTER, _MARKER_LIST))
 
 DATASETS_CONFIG = {
     'T2': {
@@ -55,14 +59,6 @@ DATASETS_CONFIG = {
             'sigma_caption_voffset': .15,
             'caption_height': 11.1, 'ylim': [11, 18]
         },
-        'pos_jump': {
-            'loc': 'upper left', 'ncols': 4,
-            'sigma_caption_voffset': .15,
-            'caption_height': 11.15, 'ylim': [11, 18]
-        },
-        'jump_yearsL':  [1976, 1977, 1978, 1979, 1980, 1981, 1982, 1983,
-                         2022, 2023, 2024, 2025],
-        'jump_title':   'T2 jumps of 1976-1983 and 2022-2025',
         'hl_yearsL':    [2022, 2023, 2024, 2025, 2026],
         'fig_start_num': 0,
     },
@@ -77,13 +73,6 @@ DATASETS_CONFIG = {
             'sigma_caption_voffset': .05,
             'caption_height': 19.54, 'ylim': [19.5, 21.5]
         },
-        'pos_jump': {
-            'loc': 'upper right', 'ncols': 3,
-            'sigma_caption_voffset': .05,
-            'caption_height': 19.54, 'ylim': [19.5, 21.5]
-        },
-        'jump_yearsL':  [1996, 1997, 1998, 1999, 2022, 2023, 2024, 2025],
-        'jump_title':   'SST jumps of 1996-1999 and 2022-2025',
         'hl_yearsL':    [2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016,
                          2023, 2024, 2025, 2026],
         'fig_start_num': 8,
@@ -213,7 +202,6 @@ class Dataset:
         """Return a Series of annual mean temperatures, index = year (int)."""
         years = [str(y) for y in self.yearL]
         means = {int(y): self.data[y].mean(skipna=True) for y in years}
-        import pandas as pd
         return pd.Series(means)
 
     def find_changepoints(self, penalty=10, model="rbf"):
@@ -269,7 +257,6 @@ class Dataset:
 
         Returns the DataFrame.
         """
-        from scipy.stats import percentileofscore
 
         cdf = self.data
         years = [str(y) for y in self.yearL]
@@ -283,9 +270,7 @@ class Dataset:
                 continue
             all_vals = row.values
             for yr in row.index:
-                result.loc[day, yr] = percentileofscore(
-                    all_vals, row[yr], kind='rank'
-                )
+                result.loc[day, yr] = percentileofscore(all_vals, row[yr], kind='rank')
 
         self.percentile_ranks = result
         return result
@@ -307,7 +292,6 @@ class Dataset:
         the 1-year and 4-year rolling means of the continuous time series.
         Returns lag in fractional years.
         """
-        from scipy.signal import correlate
 
         onedf = self.onedf[0].dropna()
         t = array(onedf.index.to_list())
@@ -317,8 +301,7 @@ class Dataset:
         r4 = r4.loc[r1.index].dropna()
         r1 = r1.loc[r4.index]
 
-        corr = correlate(r4.values - r4.mean(),
-                         r1.values - r1.mean(), mode='full')
+        corr = correlate(r4.values - r4.mean(), r1.values - r1.mean(), mode='full')
         lag_samples = corr.argmax() - (len(r1) - 1)
         lag_years = lag_samples / 365.0
 
@@ -496,63 +479,6 @@ def display_main_plot(ds, cmap, opts):
     ax.callbacks.connect('ylim_changed', _on_xlim_change)
 
 
-def display_jumps(ds, cmap, opts):
-    SHOWSIG = not opts.nosigma
-    cdf = ds.data
-    b0, b1 = ds.mean_baseL
-
-    if SHOWSIG:
-        fig = plt.figure(figsize=(15, 11), clear=True, num=3, layout='constrained')
-        ax, ax1 = fig.subplots(2, 1, sharex=True, height_ratios=[.8, .2])
-    else:
-        fig, ax = plt.subplots(1, 1, figsize=(16, 16), num=3, clear=True)
-
-    ax.plot(cdf.index, cdf['mean'],         'b', lw=4, label=f'{b0}-{b1} mean')
-    ax.plot(cdf.index, cdf['mean+2std'],    'k', lw=4, label=rf'{b0}-{b1} mean $\pm 2\sigma$')
-    ax.plot(cdf.index, cdf['mean-2std'],    'k', lw=4)
-    ax.plot(cdf.index, cdf['mean+5std'],    'r', lw=4, label=rf'{b0}-{b1} mean +$5\sigma$')
-    ax.plot(cdf.index, cdf['mean+5finalstd'], 'g', lw=4,
-            label=f'{b0}-{b1}' r' mean +$5\sigma_{final}$')
-
-    num_colors = len(ds.yearL)
-    _cmap = plt.get_cmap(cmap.value, num_colors)
-    _skip, ms = 10, 5
-
-    for i, _year in enumerate(ds.yearL):
-        if _year in ds.jump_yearsL:
-            ax.plot(cdf.index, cdf.loc[:, f'{_year}'], c=_cmap(i), lw=1)
-            day_num = cdf.index.to_list()[0::_skip]
-            data = cdf[f'{_year}'].iloc[0::_skip]
-            ax.plot(day_num, data,
-                    marker=MARKER_FOR_YEAR[_year], linestyle='None',
-                    c=_cmap(i), ms=ms, label=f'{_year}')
-
-    posD = ds.pos_jump
-    ax.set_ylabel(r'$T\ \ (^{\circ} C)$', fontsize='xx-large')
-    ax.set_title(ds.jump_title, fontsize='xx-large')
-    ax.text(275, posD['caption_height'],
-            f'\\it{{data current to {ds.last_date}}}', fontsize='xx-large')
-    ax.set_xlim(0, 365)
-    ax.set_ylim(*posD['ylim'])
-    _legend = ax.legend(ncols=posD['ncols'], loc=posD['loc'])
-
-    textStr0 = rf'$\sigma = \sigma({b0}-{b1})$'
-    textStr1 = r'$\sigma_{final} = \sigma(2011-2024)$'
-
-    if SHOWSIG:
-        ax1.plot(cdf.index, cdf['std'],      'r', ms=4)
-        ax1.plot(cdf.index, cdf['finalstd'], 'g', ms=4)
-        ax1.set_ylabel(r'$\sigma\ \ (^{\circ} C)$', fontsize='xx-large')
-        ax1.set_xlabel(r'day \#', fontsize='xx-large')
-        ax1.set_title(r'daily $\sigma$', fontsize='xx-large')
-    else:
-        ax.set_xlabel(r'day \#', fontsize='xx-large')
-
-    LegendHandler(fig, ax, _legend, posD, (textStr0, textStr1))
-    fig.savefig(f'{ds.name}-color-jumps.pdf', bbox_inches='tight')
-    fig.savefig(f'{ds.name}-color-jumps.png', bbox_inches='tight')
-
-
 def display_percentile_ranks(ds):
     """
     New plot: each year as a percentile rank curve (day-of-year vs percentile).
@@ -573,9 +499,8 @@ def display_percentile_ranks(ds):
             continue
         series = pr[yr_str].dropna().astype(float)
         # Smooth with 14-day rolling for readability
-        smoothed = series.rolling(14, center=True, min_periods=7).mean()
-        ax.plot(smoothed.index, smoothed.values,
-                c=_cmap(i), lw=0.8, alpha=0.7)
+        smoothed = series.rolling(ds.opts.rank_window, center=True, min_periods=ds.opts.rank_minper).mean()
+        ax.plot(smoothed.index, smoothed.values, c=_cmap(i), lw=0.8, alpha=0.7)
 
     # Highlight recent years with thicker lines
     for _year in ds.hl_yearsL:
@@ -592,14 +517,16 @@ def display_percentile_ranks(ds):
     ax.axhline(y=99, color='red',    lw=1.5, linestyle='--', label='99th pctile')
     ax.set_xlabel(r'day \#', fontsize='xx-large')
     ax.set_ylabel('Percentile rank (full record)', fontsize='large')
-    ax.set_title(f'{ds.name}: daily percentile rank within full historical distribution',
+    ax.set_title(f'{ds.name}: daily percentile rank within full historical distribution'
+                 f' (window={ds.opts.rank_window}, min_periods={ds.opts.rank_minper})',
                  fontsize='large')
     ax.set_xlim(0, 365)
     ax.set_ylim(0, 100)
     ax.legend(ncols=3, loc='lower left', fontsize=8)
 
-    fig.savefig(f'{ds.name}-percentile-ranks.png', dpi=150, bbox_inches='tight')
-    print(f"Saved {ds.name}-percentile-ranks.png")
+    plot_name = f'{ds.name}-percentile-ranks_win_{ds.opts.rank_window}_mper_{ds.opts.rank_minper}.png'
+    fig.savefig(plot_name, dpi=150, bbox_inches='tight')
+    print(f"Saved {plot_name}")
 
 
 def display_changepoints(ds):
@@ -608,7 +535,7 @@ def display_changepoints(ds):
     Call after ds.find_changepoints().
     """
 
-    penaltyL = (3, 5, 8, 10, 20)
+    penaltyL = (1, 3, 5, 8, 10, 20)
     for idx, penalty in enumerate(penaltyL):
         ds.find_changepoints(penalty=penalty)
 
@@ -616,7 +543,7 @@ def display_changepoints(ds):
         cp_years = ds.changepoints['years']
         pen = ds.changepoints['penalty']
 
-        fig, ax = plt.subplots(1, 1, figsize=(14, 6), clear=True, num=5+idx)
+        fig, ax = plt.subplots(1, 1, figsize=(14, 6), clear=True, num=7+idx)
         ax.plot(am.index, am.values, 'k-', lw=1.5, label='Annual mean')
 
         # Compute segment means between changepoints
@@ -694,7 +621,7 @@ def combined_plots(ds_list, cmap):
 def make_all_plots(ds_list, opts, comb_only=True):
     cmap = construct_colormap()
 
-    t2_sst_lag(T2, SST, max_lag_years=5)
+    t2_sst_lag(ds_list[1], ds_list[0], max_lag_years=5)
 
     combined_plots(ds_list, cmap)
     if comb_only:
@@ -705,7 +632,6 @@ def make_all_plots(ds_list, opts, comb_only=True):
         # Standard plots (unchanged behaviour)
         display_latest_year_data(ds)
         display_main_plot(ds, cmap, opts)
-        display_jumps(ds, cmap, opts)
 
         # New: changepoint detection
         display_changepoints(ds)
@@ -727,7 +653,7 @@ def make_all_plots(ds_list, opts, comb_only=True):
             plt.figure(num).clear()
             plt.close(num)
             gc.collect()
-            plt.pause(0.5)
+            plt.pause(0.1)
 
 
 # ---------------------------------------------------------------------------
@@ -751,6 +677,8 @@ if __name__ == '__main__':
                         help='merge preliminary data into current year')
     parser.add_argument('--combonly',    action='store_true', default=False,
                         help='generate combined rolling-average plot only')
+    parser.add_argument('--rank_window', action='store', type=int, default=14)
+    parser.add_argument('--rank_minper', action='store', type=int, default=7)
 
     opts = parser.parse_args()
 
