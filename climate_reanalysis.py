@@ -521,7 +521,7 @@ def display_percentile_ranks(ds):
                  f' (window={ds.opts.rank_window}, min_periods={ds.opts.rank_minper})',
                  fontsize='large')
     ax.set_xlim(0, 365)
-    ax.set_ylim(0, 100)
+    ax.set_ylim(0, 102)
     ax.legend(ncols=3, loc='lower left', fontsize=8)
 
     plot_name = f'{ds.name}-percentile-ranks_win_{ds.opts.rank_window}_mper_{ds.opts.rank_minper}.png'

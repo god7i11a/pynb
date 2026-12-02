@@ -1,6 +1,9 @@
 *.csv
 *.png
+*.xlsx
+*.pdf
 *~
 Papers
+Old
 __pycache__
 .ipynb_checkpoints

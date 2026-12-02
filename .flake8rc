@@ -1,0 +1,13 @@
+[flake8]
+#E125,E123,E129,H903,H306
+#ignore = E701,E501,E302,E225,E226,E228,E231,E305,E201,E202,W293,W291,W391
+show-source = True
+exclude =
+    .git,
+    doc,
+    *.pyc,
+    Misc
+enable-extensions = H106,H203,H904
+#import-order-style = google
+filename = *.py
+max-line-length = 160
